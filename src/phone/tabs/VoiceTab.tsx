@@ -78,7 +78,7 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
   return (
     <>
       <Section label="Voice messages">
-        <Row label="Time to cancel" hint="After you release, wait this long before sending. Swipe to send straight away; tap, then hold, and pick Cancel voice send to cancel.">
+        <Row label="Time to cancel" hint="After you release, wait this long before sending. Swipe to send straight away; tap, then hold, to cancel.">
           <Select
             value={String(s.sendDelay)}
             options={SEND_DELAYS.map(v => ({ value: String(v), label: v === 0 ? 'Send right away' : `${v} second${v === 1 ? '' : 's'}` }))}

@@ -4,12 +4,12 @@ import type {
   EvenHubEvent,
   OsEventTypeList as EventType,
 } from '@evenrealities/even_hub_sdk'
-import { startSendHold, type SendHold } from '../audio/hold'
+import { holdInput, startSendHold, type SendHold } from '../audio/hold'
 import { Recorder } from '../audio/recorder'
 import { AUDIO_PROBLEM_TEXT, audioProblem, durationMs, peak, pcm16ToWav } from '../audio/wav'
 import type { Fleet, FleetState } from '../fleet'
 import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '../t3/activity'
-import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type Page, type PageUpdates, type ThreadPage } from '../settings'
+import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { VOICE_ANSWER } from '../t3/send'
@@ -99,6 +99,21 @@ const BRIGHT = 4
 
 const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
 
+/**
+ * Where a voice message goes. Fixed when the recording stops, before the grace period, so opening another
+ * thread (from the phone, say) while the message waits cannot send it somewhere else.
+ */
+type VoiceTarget =
+  | { kind: 'reply'; machineId: string; thread: PinnedThread }
+  | { kind: 'page'; page: ThreadPage }
+  /**
+   * A new thread from the compose screen. Everything the launch reads (machine, project, model, runtime and
+   * voice settings) is captured with it, so changing the project or machine on the phone meanwhile cannot
+   * launch it in another workspace or pair one machine with another machine's project.
+   * `session` identifies the compose screen it was recorded on.
+   */
+  | { kind: 'new'; machineId: string | undefined; forPage: boolean; updates: PageUpdates; settings: NewThreadSettings; project: string; session: number }
+
 /** Chat reads bottom-up: a short conversation sits just above the live line, not under the title. */
 const bottomAnchor = (lines: string[], rows: number) =>
   lines.length ? [...Array(Math.max(0, rows - lines.length)).fill(''), ...lines].join('\n') : ''
@@ -130,8 +145,12 @@ export class GlassesController {
   private scroll: ScrollState = initialScroll()
   private recorder: Recorder
   private sending = false
-  /** The 3-second grace period before a voice message goes out; a double tap cancels it. */
+  /** The grace period before a voice message goes out; tap, then hold (or Cancel voice send in the menu) cancels it. */
   private hold: SendHold | null = null
+  /** Where the voice message in the grace period or being sent goes; the compose screen shows its settings. */
+  private queued: VoiceTarget | null = null
+  /** When the last voice send was cancelled, so the menu's Cancel arriving after the hold stays quiet. */
+  private cancelledAt = 0
   private notice = ''
   private noticeTimer: ReturnType<typeof setTimeout> | undefined
   private renderTimer: ReturnType<typeof setTimeout> | undefined
@@ -172,6 +191,8 @@ export class GlassesController {
   private composeKind: 'thread' | 'page' = 'thread'
   /** How a page started by voice keeps itself current. */
   private composeUpdates: PageUpdates = 'timer'
+  /** Bumped each time the compose screen opens, so a send can tell whether its compose screen is still up. */
+  private composeSession = 0
   /** How many threads the list has loaded so far; grows by a page as you reach the end. */
   private loaded = PAGE_SIZE
   private listTop = 0
@@ -427,7 +448,10 @@ export class GlassesController {
     const { dim, bright } = listLayers(rows, cursor, this.listTop, width)
     const machines = this.fleet.state.machines.map(m => ({ label: m.label, connected: m.link === 'live' }))
     const left = this.page === 'chats' ? chatsHeader(this.otherList, this.unread) : listHeader(this.pinnedList, machines).left
-    const head = this.headerBoxes(left)
+    // The list has no status row: a notice (a discarded voice message, a failed send) or the voice-send
+    // state borrows the header so it is not lost on Pinned or Chats.
+    const transient = this.recorder.busy || this.sending || this.hold || this.notice ? this.statusRow(false).text : undefined
+    const head = this.headerBoxes(left, transient)
     return this.draw(`list:${bar.thumb ? 'bar' : 'nobar'}:${head.key}`, [
       ...head.boxes,
       // Two layers at the same position: the selected row is bright, the rest dim.
@@ -451,7 +475,8 @@ export class GlassesController {
   }
 
   /** The header row every page shares: an alert or the page's own summary, then the page dots and the time. */
-  private headerBoxes(left: string): { key: string; boxes: Box[] } {
+  /** `status` (a notice or the voice-send state) takes the header on screens without a status row. */
+  private headerBoxes(left: string, status?: string): { key: string; boxes: Box[] } {
     const alert = this.activeAlert()
     const offline = this.fleet.state.machines.filter(m => m.link !== 'live')
     const spent = todaySpend(this.pageMachines())
@@ -464,13 +489,14 @@ export class GlassesController {
     const time = formatClock(new Date(), this.fleet.state.settings.clock)
     const right = [dots, time].filter(Boolean).join('   ')
     // A fixed width, so the page is not rebuilt as the minutes change the clock's text.
-    const rightW = (dots ? textWidth(dots) + SAFETY_PX + 16 : 0) + (time ? CLOCK_W : 0)
-    const text = alert ? alert.text : [left, ...warnings].filter(Boolean).join('   ')
+    // A status takes the whole row, clock included, so a notice is not cut short.
+    const rightW = status ? 0 : (dots ? textWidth(dots) + SAFETY_PX + 16 : 0) + (time ? CLOCK_W : 0)
+    const text = status || (alert ? alert.text : [left, ...warnings].filter(Boolean).join('   '))
     return {
       key: String(rightW),
       boxes: [
         { slot: 'head', x: 0, y: rowY(0), w: FULL_W - rightW, h: rowsH(1), text: fitWidth(text, FULL_W - rightW - 8), brightness: BRIGHT },
-        ...(right ? [{ slot: 'side' as const, x: FULL_W - rightW, y: rowY(0), w: rightW, h: rowsH(1), text: alignRight(right, rightW), brightness: DIM }] : []),
+        ...(right && rightW ? [{ slot: 'side' as const, x: FULL_W - rightW, y: rowY(0), w: rightW, h: rowsH(1), text: alignRight(right, rightW), brightness: DIM }] : []),
       ],
     }
   }
@@ -927,7 +953,12 @@ export class GlassesController {
       return { text: `● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
     }
     if (this.recorder.busy) return { text: '● opening mic…', brightness: BRIGHT }
-    if (this.hold) return { text: `● sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
+    if (this.hold) {
+      // Waiting: the tap of tap-then-hold is already spent, so a plain hold cancels.
+      return this.hold.waiting
+        ? { text: '● waiting · swipe: send · hold: cancel', brightness: BRIGHT }
+        : { text: `● sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
+    }
     if (this.sending) return { text: `${spinner(this.tick)} sending voice message…`, brightness: BRIGHT }
     if (this.notice) return { text: this.notice, brightness: BRIGHT }
     const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}tap for latest   ` : ''
@@ -1110,6 +1141,7 @@ export class GlassesController {
 
   private async openCompose(kind: 'thread' | 'page' = 'thread') {
     this.composeKind = kind
+    this.composeSession++
     this.closeThreadStream()
     this.closePageStream()
     this.screen = 'compose'
@@ -1125,8 +1157,10 @@ export class GlassesController {
   }
 
   private renderCompose() {
-    const machine = this.fleet.defaultMachine
-    const settings = this.fleet.state.settings
+    // While a message recorded here waits or sends, show where it will go, not what the phone has changed to.
+    const queued = this.queued?.kind === 'new' && this.queued.session === this.composeSession ? this.queued : undefined
+    const machine = queued ? this.fleet.machine(queued.machineId) : this.fleet.defaultMachine
+    const settings = queued?.settings ?? this.fleet.state.settings
     const project = settings.projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === settings.projectId)?.title ?? 'Project'
     const model = settings.model || this.composeModel || 'default model'
     const status = this.statusRow(false)
@@ -1298,73 +1332,131 @@ export class GlassesController {
       delete this.answer.chosen[q.id]
       return this.nextQuestion()
     }
-    // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; the
-    // glasses menu (tap, then long press) cancels.
+    // Where it goes is decided now, not after the wait: the user may open another thread meanwhile.
+    const target = this.voiceTarget()
+    if (!target) return this.showNotice('This thread is no longer available.')
+    this.queued = target
+    try {
+      await this.deliver(target, wav, ms)
+    } finally {
+      if (this.queued === target) this.queued = null
+    }
+  }
+
+  /** The grace period, then the send. */
+  private async deliver(target: VoiceTarget, wav: Uint8Array, ms: number) {
+    // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; tap, then
+    // hold cancels (as does Cancel voice send in the menu that gesture opens). A tap with nothing after it
+    // discards the message once the wait limit passes, so a stray tap cannot leave it queued for ever.
     const delay = this.fleet.state.settings.sendDelay
     if (delay > 0) {
       const hold = startSendHold(() => void this.refresh(), delay)
       this.hold = hold
       void this.refresh() // the first tick fired before `this.hold` was set
       const result = await hold.done
-      this.hold = null
-      if (result === 'cancelled') return this.showNotice('Cancelled. Nothing was sent.', 3000)
+      if (this.hold === hold) this.hold = null
+      if (result !== 'sent') {
+        this.cancelledAt = Date.now()
+        return this.showNotice(result === 'expired' ? 'Voice message discarded (no action).' : 'Cancelled. Nothing was sent.', 3000)
+      }
     }
 
     this.sending = true
     await this.refresh()
     try {
-      const page = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
-      if (this.screen === 'compose') await this.sendNewThread(wav)
-      else if (page) await this.sendToPage(page, wav)
-      else await this.sendReply(wav)
-      this.sending = false
-      if (this.screen === 'thread') await this.showNotice(`● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
+      if (target.kind === 'new') await this.sendNewThread(target, wav)
+      else if (target.kind === 'page') await this.sendToPage(target.page, wav)
+      else await this.sendReply(target, wav, ms)
     } catch (error) {
       this.sending = false
       await this.showNotice(error, 8000)
     }
   }
 
-  private async sendReply(wav: Uint8Array) {
+  /** Where a voice message recorded on this screen goes, or null if there is nowhere to send it. */
+  private voiceTarget(): VoiceTarget | null {
+    if (this.screen === 'compose') {
+      const machine = this.fleet.defaultMachine
+      const settings = { ...this.fleet.state.settings }
+      const project = !machine || settings.projectId === SCRATCH ? '' : machine.projects().find(p => p.id === settings.projectId)?.title ?? ''
+      return {
+        kind: 'new', machineId: machine?.id, forPage: this.composeKind === 'page', updates: this.composeUpdates,
+        settings, project, session: this.composeSession,
+      }
+    }
+    const page = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
+    if (page) return { kind: 'page', page }
     const thread = this.current
     const machine = thread && this.machineOf(thread)
-    if (!thread || !machine) throw new Error('This thread is no longer available.')
+    if (!thread || !machine) return null
+    return { kind: 'reply', machineId: thread.machineId, thread }
+  }
+
+  private async sendReply(target: Extract<VoiceTarget, { kind: 'reply' }>, wav: Uint8Array, ms: number) {
+    const machine = this.fleet.machine(target.machineId)
+    if (!machine) {
+      this.sending = false
+      return this.showNotice('Voice message discarded: its machine is gone.', 4000)
+    }
+    // Missing from the thread list is not proof the thread is gone (a reconnect can bring back a filtered
+    // list), so send anyway; if the server has really lost it, it rejects the send and that error shows.
+    const thread = machine.thread(target.thread.id) ?? target.thread
     await machine.sendVoice(thread, wav, voiceText(this.fleet.state.settings))
-    this.scroll = jumpToBottom(this.scroll)
+    this.sending = false
+    const here = this.screen === 'thread' && this.current !== null && keyOf(this.current) === keyOf(thread)
+    if (here) {
+      this.scroll = jumpToBottom(this.scroll)
+      await this.showNotice(`● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
+    } else {
+      await this.showNotice(`● sent to ${thread.title}`, 3000)
+    }
   }
 
   /** A voice message to the thread behind a page: what to change on it. */
   private async sendToPage(page: ThreadPage, wav: Uint8Array) {
     const machine = this.fleet.machine(page.machineId)
-    const thread = machine?.thread(page.threadId)
-    if (!machine || !thread) throw new Error('This page\'s thread is no longer available.')
+    // A page removed meanwhile is discarded; its thread is sent to as in sendReply, even if not listed.
+    if (!machine || !this.fleet.state.settings.threadPages.some(p => p.id === page.id)) {
+      this.sending = false
+      return this.showNotice('Voice message discarded: its page was removed.', 4000)
+    }
+    const thread = machine.thread(page.threadId) ?? { id: page.threadId, status: 'idle' as const }
     await machine.sendVoice(thread, wav, `${voiceText(this.fleet.state.settings)}\n\nThis is about the page you keep for my glasses: reply with the whole updated page.`)
+    this.sending = false
     await this.showNotice('● sent, the page will update', 3000)
   }
 
-  private async sendNewThread(wav: Uint8Array) {
-    const machine = this.fleet.defaultMachine
+  private async sendNewThread(target: Extract<VoiceTarget, { kind: 'new' }>, wav: Uint8Array) {
+    const machine = target.machineId ? this.fleet.machine(target.machineId) : undefined
     if (!machine) throw new Error('No T3 machine paired.')
-    const settings = this.fleet.state.settings
+    // Only what was captured when the recording stopped: the phone may have changed project or machine since.
+    const { forPage, updates, settings, project } = target
     const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    const forPage = this.composeKind === 'page'
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
     const threadId = await machine.launch({
-      settings, title, text: forPage ? `${pagePrompt(this.composeUpdates)}\n\n${voiceText(settings)}` : voiceText(settings),
+      settings, title, text: forPage ? `${pagePrompt(updates)}\n\n${voiceText(settings)}` : voiceText(settings),
       attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
     })
+    // `sending` stays set until the screen is settled, so the phone cannot open a thread in between. Even so,
+    // only take over the screen if the compose screen this was recorded on is still the one showing.
+    const stillComposing = () => this.screen === 'compose' && this.composeSession === target.session
     if (forPage) {
       const id = threadPageId(machine.id, threadId)
-      const page: ThreadPage = { id, machineId: machine.id, threadId, title: 'New page', updates: this.composeUpdates }
+      const page: ThreadPage = { id, machineId: machine.id, threadId, title: 'New page', updates }
+      // The page lists are read fresh: they may have changed during the launch, and are not launch settings.
+      const current = this.fleet.state.settings
       await this.fleet.updateSettings({
-        threadPages: [...settings.threadPages, page],
-        pages: [...settings.pages, id],
+        threadPages: [...current.threadPages, page],
+        pages: [...current.pages, id],
       })
+      this.sending = false
+      if (!stillComposing()) return this.showNotice('● page started', 3000)
       this.composeKind = 'thread'
       this.screen = 'list'
       return this.switchPage(id)
     }
-    const project = settings.projectId === SCRATCH ? '' : machine.projects().find(p => p.id === settings.projectId)?.title ?? ''
+    this.sending = false
+    if (!stillComposing()) return this.showNotice(`● started: ${title}`, 3000)
     // The new thread may not be in the feed yet; open it from what we know and let the stream fill in.
     await this.open(machine.thread(threadId) ?? {
       machineId: machine.id, machineLabel: machine.record.label, id: threadId, title, project,
@@ -1414,7 +1506,8 @@ export class GlassesController {
       const item = event.menuItemClickEvent.itemID ?? -1
       if (item === MENU_CANCEL_SEND) {
         if (this.hold) this.hold.cancel()
-        else void this.showNotice('Nothing to cancel.', 2000)
+        // The hold of tap-then-hold has usually cancelled it already; keep that notice.
+        else if (Date.now() - this.cancelledAt > 10_000) void this.showNotice('Nothing to cancel.', 2000)
       } else if (item >= MENU_PAGE && item < MENU_PAGE + this.pages.length) {
         this.switchPage(this.pages[item - MENU_PAGE])
       } else if (item >= MENU_QUICK && item < MENU_QUICK + 5) {
@@ -1448,12 +1541,15 @@ export class GlassesController {
       }
       return
     }
-    // While a send is counting down, a swipe sends now. Everything else waits; cancelling is in the menu,
-    // so a double tap meant for a notification cannot cancel it by accident.
+    // While a send is counting down: a swipe sends now; tap, then hold cancels. The tap stops the clock
+    // so the hold (or Cancel in the menu it opens) cannot lose the race to a short countdown. A double tap
+    // does nothing, so one meant for a notification cannot cancel the message by accident.
     if (this.hold) {
-      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) this.hold.sendNow()
-      else if (any(T.FOREGROUND_EXIT_EVENT)) this.hold.pause() // the menu or a notification is up
-      else if (any(T.FOREGROUND_ENTER_EVENT)) this.hold.resume()
+      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) holdInput(this.hold, 'swipe')
+      else if (sys === T.LONG_PRESS_EVENT) holdInput(this.hold, 'longPress')
+      else if (any(T.FOREGROUND_EXIT_EVENT)) holdInput(this.hold, 'foregroundExit') // a notification or the Even menu is up
+      else if (any(T.FOREGROUND_ENTER_EVENT)) holdInput(this.hold, 'foregroundEnter')
+      else if (any(T.CLICK_EVENT)) holdInput(this.hold, 'tap')
       return
     }
     // Something else took the screen (a notification, the Even menu): pause, don't lose the recording.
