@@ -26,7 +26,7 @@ createRoot(root).render(createElement(App, { fleet }))
 await fleet.init()
 // #reset forgets every machine and the demo, for development. #defaults also puts the settings back.
 if (new URLSearchParams(location.hash.slice(1)).has('reset')) {
-  for (const m of fleet.state.machines) await fleet.remove(m.id)
+  for (const m of [...fleet.state.machines, ...fleet.state.offMachines]) await fleet.remove(m.id)
   if (new URLSearchParams(location.hash.slice(1)).has('defaults')) await fleet.updateSettings({ ...DEFAULT_SETTINGS })
 }
 
@@ -34,7 +34,7 @@ if (new URLSearchParams(location.hash.slice(1)).has('reset')) {
 const hash = new URLSearchParams(location.hash.slice(1))
 const hashServer = hash.get('server')
 const hashToken = hash.get('token')
-if (hashServer && hashToken && !fleet.state.machines.length) {
+if (hashServer && hashToken && !fleet.state.machines.length && !fleet.state.offMachines.length) {
   history.replaceState(null, '', location.pathname)
   await fleet.pair(hashServer, hashToken).catch(() => {})
 }

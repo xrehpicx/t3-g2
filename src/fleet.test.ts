@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Fleet } from './fleet'
 import type { Store } from './t3/session'
 
@@ -30,5 +30,42 @@ describe('Fleet.openOnGlasses', () => {
     fleet.setOpenHandler(() => true)
     fleet.setOpenHandler(null)
     expect(await fleet.openOnGlasses('demo', 'd1')).toBe('no-glasses')
+  })
+})
+
+describe('Fleet.setMachineOn', () => {
+  const record = (id: string, off?: boolean) => ({
+    id, label: id, ...(off ? { off } : {}),
+    session: { origin: `https://${id}.test`, accessToken: 't', expiresAt: Date.now() + 86_400_000, scope: 'orchestration:read' },
+  })
+  const saved = async (store: Store) => JSON.parse((await store.get('t3g2.machines')) ?? '[]') as Array<{ id: string; off?: boolean }>
+
+  it('keeps an off machine paired but out of the machine list, and back on again', async () => {
+    vi.useFakeTimers()
+    const store = memory()
+    await store.set('t3g2.machines', JSON.stringify([record('home', true)]))
+    const fleet = new Fleet(net, store, 'test')
+    await fleet.init()
+    expect(fleet.state.phase).toBe('ready')
+    expect(fleet.state.machines).toEqual([])
+    expect(fleet.state.offMachines.map(m => [m.id, m.off])).toEqual([['home', true]])
+    expect(fleet.machine('home')).toBeUndefined()
+
+    await fleet.setMachineOn('home', true)
+    expect(fleet.state.machines.map(m => m.id)).toEqual(['home'])
+    expect(fleet.state.offMachines).toEqual([])
+    expect(fleet.state.defaultMachineId).toBe('home')
+    expect(await saved(store)).toEqual([expect.objectContaining({ id: 'home' })])
+    expect((await saved(store))[0].off).toBeUndefined()
+
+    await fleet.setMachineOn('home', false)
+    expect(fleet.state.machines).toEqual([])
+    expect((await saved(store))[0].off).toBe(true)
+
+    await fleet.remove('home')
+    expect(fleet.state.offMachines).toEqual([])
+    expect(await saved(store)).toEqual([])
+    expect(fleet.state.phase).toBe('unpaired')
+    vi.useRealTimers()
   })
 })

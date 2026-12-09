@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type TouchEvent } from 'react'
 import { Button } from 'even-toolkit/web/button'
 import { Input } from 'even-toolkit/web/input'
 import { ListItem } from 'even-toolkit/web/list-item'
 import { SettingsGroup } from 'even-toolkit/web/settings-group'
+import { IcEditTrash } from 'even-toolkit/web/icons/svg-icons'
 import { DEFAULT_SERVER } from '../config'
 import type { Fleet } from '../fleet'
 import { clock, markFor, MARK } from '../glasses/screens'
@@ -163,3 +164,83 @@ export function useScrollFocusedIntoView() {
 }
 
 export interface Toast { text: string; ok: boolean }
+
+const SWIPE_ACTION_WIDTH = 72
+const SWIPE_LOCK_PX = 10
+
+/**
+ * A list row that swipes both ways, like the toolkit's ListItem: swipe left to show the remove button,
+ * swipe right to show `leftAction` (here, turning a machine off or on). Tap the shown button to act.
+ */
+export function SwipeRow({ title, subtitle, leading, trailing, dim, onDelete, leftAction }: {
+  title: ReactNode
+  subtitle?: ReactNode
+  leading?: ReactNode
+  trailing?: ReactNode
+  dim?: boolean
+  onDelete?: () => unknown
+  leftAction?: { label: string; onPress: () => unknown }
+}) {
+  const [offset, setOffset] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const start = useRef({ x: 0, y: 0, offset: 0 })
+  const axis = useRef<'none' | 'x' | 'y'>('none')
+  const min = onDelete ? -SWIPE_ACTION_WIDTH : 0
+  const max = leftAction ? SWIPE_ACTION_WIDTH : 0
+
+  const onTouchStart = (e: TouchEvent) => {
+    if (busy || (!onDelete && !leftAction)) return
+    start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, offset }
+    axis.current = 'none'
+    setDragging(true)
+  }
+  const onTouchMove = (e: TouchEvent) => {
+    if (!dragging) return
+    const dx = e.touches[0].clientX - start.current.x
+    const dy = e.touches[0].clientY - start.current.y
+    if (axis.current === 'none') {
+      if (Math.abs(dx) > SWIPE_LOCK_PX || Math.abs(dy) > SWIPE_LOCK_PX) axis.current = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+      return
+    }
+    if (axis.current === 'x') setOffset(Math.min(max, Math.max(min, start.current.offset + dx)))
+  }
+  const onTouchEnd = () => {
+    if (!dragging) return
+    setDragging(false)
+    if (axis.current !== 'x') return
+    const half = SWIPE_ACTION_WIDTH / 2
+    setOffset(offset < -half ? min : offset > half ? max : 0)
+  }
+  const run = async (action: () => unknown) => {
+    setBusy(true)
+    try { await action() } finally { setBusy(false); setOffset(0) }
+  }
+
+  return (
+    <div className="relative overflow-hidden">
+      {leftAction && offset > 0 && (
+        <button type="button" disabled={busy} onClick={() => void run(leftAction.onPress)} style={{ width: SWIPE_ACTION_WIDTH }}
+          className="absolute left-0 top-0 bottom-0 flex items-center justify-center bg-accent text-text-highlight text-[13px] cursor-pointer disabled:cursor-default">
+          {leftAction.label}
+        </button>
+      )}
+      {onDelete && offset < 0 && (
+        <button type="button" aria-label="Remove" disabled={busy} onClick={() => void run(onDelete)} style={{ width: SWIPE_ACTION_WIDTH }}
+          className="absolute right-0 top-0 bottom-0 flex items-center justify-center bg-negative text-text-highlight cursor-pointer disabled:cursor-default">
+          <IcEditTrash width={20} height={20} />
+        </button>
+      )}
+      <div onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}
+        className="relative flex items-center gap-4 w-full bg-surface p-4"
+        style={{ transform: `translateX(${offset}px)`, transition: dragging ? 'none' : 'transform 200ms ease' }}>
+        {leading && <div className={`shrink-0 ${dim ? 'opacity-50' : ''}`}>{leading}</div>}
+        <div className={`min-w-0 flex-1 ${dim ? 'opacity-50' : ''}`}>
+          <div className="text-[15px] tracking-[-0.15px] text-text truncate">{title}</div>
+          {subtitle && <div className="text-[13px] tracking-[-0.13px] text-text-dim mt-1 truncate">{subtitle}</div>}
+        </div>
+        {trailing && <div className="shrink-0">{trailing}</div>}
+      </div>
+    </div>
+  )
+}

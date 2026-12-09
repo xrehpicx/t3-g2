@@ -22,6 +22,8 @@ export interface MachineRecord {
   id: string
   label: string
   session: Session
+  /** Turned off on the phone: stays paired, but is not connected and its threads are hidden. */
+  off?: boolean
 }
 
 export type LinkState = 'connecting' | 'live' | 'retrying'

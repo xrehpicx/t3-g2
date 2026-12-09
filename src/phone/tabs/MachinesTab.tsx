@@ -5,7 +5,8 @@ import { StatusDot } from 'even-toolkit/web/status-dot'
 import { CANDIDATE_ORIGINS } from '../../config'
 import type { Fleet, FleetState, FoundMachine } from '../../fleet'
 import type { DiagStep } from '../../t3/diagnose'
-import { Diagnostics, PairForm, Section } from '../ui'
+import { DEMO_ID } from '../../t3/demo'
+import { Diagnostics, PairForm, Section, SwipeRow } from '../ui'
 
 /** The command that makes a pairing code with every scope the app can use. Only the first two are needed. */
 export const PAIR_COMMAND = 't3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope diagnostics:read --scope providers:manage'
@@ -33,18 +34,22 @@ export function MachinesTab({ fleet, state }: { fleet: Fleet; state: FleetState 
     <>
       <Section
         label="Machines"
-        note={<>Get a pairing code on the machine running T3: <code className="font-mono">{PAIR_COMMAND}</code>. Only the first two scopes are needed; <code className="font-mono">diagnostics:read</code> adds spend and <code className="font-mono">providers:manage</code> lets you use reset credits.{state.machines.length > 0 && ' Swipe a machine left to remove it.'}</>}
+        note={<>Get a pairing code on the machine running T3: <code className="font-mono">{PAIR_COMMAND}</code>. Only the first two scopes are needed; <code className="font-mono">diagnostics:read</code> adds spend and <code className="font-mono">providers:manage</code> lets you use reset credits.{state.machines.length + state.offMachines.length > 0 && ' Swipe a machine right to turn it off (its threads are hidden until you turn it on again), or left to remove it.'}</>}
       >
-        {state.machines.map(m => (
+        {[...state.machines, ...state.offMachines].map(m => (
           <div key={m.id}>
-            <ListItem
+            <SwipeRow
               title={m.label}
-              subtitle={[m.host, m.link === 'live' ? 'Connected' : m.link === 'retrying' ? 'Reconnecting' : 'Connecting', m.canOperate ? '' : 'Read-only'].filter(Boolean).join(' · ')}
-              leading={<StatusDot connected={m.link === 'live'} />}
-              trailing={<Button size="sm" variant="secondary" onClick={() => test(m.id)}>Test</Button>}
+              subtitle={m.off
+                ? [m.host, 'Off: threads hidden'].join(' · ')
+                : [m.host, m.link === 'live' ? 'Connected' : m.link === 'retrying' ? 'Reconnecting' : 'Connecting', m.canOperate ? '' : 'Read-only'].filter(Boolean).join(' · ')}
+              leading={<StatusDot connected={!m.off && m.link === 'live'} />}
+              dim={m.off}
+              trailing={m.off ? undefined : <Button size="sm" variant="secondary" onClick={() => test(m.id)}>Test</Button>}
+              leftAction={m.id === DEMO_ID ? undefined : { label: m.off ? 'Turn on' : 'Turn off', onPress: () => fleet.setMachineOn(m.id, m.off) }}
               onDelete={() => { if (confirm(`Disconnect ${m.label}?`)) return fleet.remove(m.id) }}
             />
-            {diag[m.id] && <Diagnostics steps={diag[m.id]} />}
+            {!m.off && diag[m.id] && <Diagnostics steps={diag[m.id]} />}
           </div>
         ))}
         {found.map(f => <PairForm key={f.origin} fleet={fleet} origin={f.origin} label={`${f.label} found nearby`} />)}

@@ -37,7 +37,7 @@ export function App({ fleet }: { fleet: Fleet }) {
   const state = useFleet(fleet)
   useScrollFocusedIntoView()
 
-  const paired = state.machines.length > 0
+  const paired = state.machines.length + state.offMachines.length > 0
   const [saved, setSaved] = useState<TabId>(readTab)
   // With nothing paired the only useful page is the one for pairing.
   const tab: TabId = paired ? saved : 'machines'
@@ -55,7 +55,7 @@ export function App({ fleet }: { fleet: Fleet }) {
   }, [toast])
 
   const live = state.machines.filter(m => m.link === 'live').length
-  const status = !paired ? 'Not connected' : live === state.machines.length ? 'Connected' : live ? `${live} of ${state.machines.length} connected` : 'Offline'
+  const status = !paired ? 'Not connected' : !state.machines.length ? 'All machines off' : live === state.machines.length ? 'Connected' : live ? `${live} of ${state.machines.length} connected` : 'Offline'
 
   return (
     <div className="min-h-screen bg-bg max-w-xl mx-auto">
@@ -63,7 +63,7 @@ export function App({ fleet }: { fleet: Fleet }) {
         <header className="flex items-center justify-between px-1">
           <h1 className="text-[24px] tracking-[-0.72px] font-normal m-0">T3 Code</h1>
           <span className="flex items-center gap-2 text-[13px] text-text-dim">
-            <StatusDot connected={paired && live === state.machines.length} />
+            <StatusDot connected={state.machines.length > 0 && live === state.machines.length} />
             {state.phase === 'loading' ? 'Starting…' : status}
           </span>
         </header>

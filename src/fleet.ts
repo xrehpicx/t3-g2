@@ -19,6 +19,8 @@ export interface MachineView {
   error: string | null
   canOperate: boolean
   threadCount: number
+  /** Turned off: paired but not connected, so its threads and stats are left out everywhere. */
+  off: boolean
 }
 
 export interface FoundMachine {
@@ -31,7 +33,9 @@ export type Phase = 'loading' | 'unpaired' | 'ready'
 
 export interface FleetState {
   phase: Phase
+  /** Machines that are on. Off machines are only in `offMachines`, so nothing else has to filter them. */
   machines: MachineView[]
+  offMachines: MachineView[]
   defaultMachineId: string | null
   threads: PinnedThread[]
   /** Open threads that are not pinned, newest first, across every machine. */
@@ -50,8 +54,10 @@ const DEMO_KEY = 't3g2.demo'
 
 /** Every paired T3 server, merged into one pinned list, plus the defaults for starting new threads. */
 export class Fleet {
-  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null }
+  state: FleetState = { phase: 'loading', machines: [], offMachines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null }
   private machines = new Map<string, Machine>()
+  /** Paired machines that are turned off. They are not started. */
+  private offRecords = new Map<string, MachineRecord>()
   private listeners = new Set<Listener>()
   private openHandler: OpenHandler | null = null
   private flush: ReturnType<typeof setTimeout> | undefined
@@ -92,7 +98,10 @@ export class Fleet {
     records = records.filter(r => !sessionExpired(r.session))
     const defaultMachineId = await this.store.get(DEFAULT_KEY)
     this.state = { ...this.state, settings, defaultMachineId, notice: expired.length ? `${expired.map(r => r.label).join(', ')}: session expired. Pair again.` : null }
-    for (const record of records) this.attach(record)
+    for (const record of records) {
+      if (record.off) this.offRecords.set(record.id, record)
+      else this.attach(record)
+    }
     const demo = await this.store.get(DEMO_KEY)
     if (demo) this.attachDemo(demo === 'showcase')
     if (expired.length) await this.persist()
@@ -164,6 +173,7 @@ export class Fleet {
     const descriptor = await fetchDescriptor(this.net, target.origin)
     const session = await exchangePairing(this.net, target, this.clientLabel)
     const record: MachineRecord = { id: descriptor.environmentId, label: descriptor.label, session }
+    this.offRecords.delete(record.id)
     this.attach(record)
     if (!this.state.defaultMachineId || this.state.defaultMachineId === DEMO_ID) this.state = { ...this.state, defaultMachineId: record.id }
     this.state = { ...this.state, notice: null }
@@ -179,7 +189,7 @@ export class Fleet {
     const seen = new Set<string>()
     const found: FoundMachine[] = []
     for (const hit of probed) {
-      if (!hit || this.machines.has(hit.descriptor.environmentId) || seen.has(hit.descriptor.environmentId)) continue
+      if (!hit || this.machines.has(hit.descriptor.environmentId) || this.offRecords.has(hit.descriptor.environmentId) || seen.has(hit.descriptor.environmentId)) continue
       seen.add(hit.descriptor.environmentId)
       found.push({ origin: hit.origin, label: hit.descriptor.label, os: hit.descriptor.platform?.os ?? '' })
     }
@@ -190,7 +200,36 @@ export class Fleet {
     if (id === DEMO_ID) await this.store.remove(DEMO_KEY)
     this.machines.get(id)?.stop()
     this.machines.delete(id)
+    this.offRecords.delete(id)
     if (this.state.defaultMachineId === id) this.state = { ...this.state, defaultMachineId: this.machines.keys().next().value ?? null }
+    await this.persist()
+    this.recompute(true)
+  }
+
+  /**
+   * Turns a paired machine off or on without forgetting it. Off, it is disconnected and its threads,
+   * stats and alerts are left out everywhere. The default machine for new threads moves if needed.
+   */
+  async setMachineOn(id: string, on: boolean) {
+    if (on) {
+      const record = this.offRecords.get(id)
+      if (!record) return
+      this.offRecords.delete(id)
+      const { off: _off, ...rest } = record
+      this.attach(rest)
+    } else {
+      const machine = this.machines.get(id)
+      if (!machine || id === DEMO_ID) return
+      machine.stop()
+      this.machines.delete(id)
+      this.offRecords.set(id, { ...machine.record, off: true })
+    }
+    // Keep the chosen default when it is on; otherwise fall back to the first machine that is.
+    const keep = this.state.defaultMachineId
+    if (!keep || !this.machines.has(keep)) {
+      const first = this.machines.keys().next().value
+      if (first) this.state = { ...this.state, defaultMachineId: first }
+    }
     await this.persist()
     this.recompute(true)
   }
@@ -272,7 +311,8 @@ export class Fleet {
   }
 
   private async persist() {
-    await this.store.set(MACHINES_KEY, JSON.stringify([...this.machines.values()].filter(m => m.id !== DEMO_ID).map(m => m.record)))
+    const on = [...this.machines.values()].filter(m => m.id !== DEMO_ID).map(m => m.record)
+    await this.store.set(MACHINES_KEY, JSON.stringify([...on, ...this.offRecords.values()]))
     if (this.state.defaultMachineId) await this.store.set(DEFAULT_KEY, this.state.defaultMachineId)
     else await this.store.remove(DEFAULT_KEY)
   }
@@ -287,12 +327,16 @@ export class Fleet {
       const others = machines.flatMap(m => m.others()).filter(t => !pageThreads.has(threadPageId(t.machineId, t.id))).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       this.state = {
         ...this.state,
-        phase: this.state.phase === 'loading' && !immediate ? 'loading' : machines.length ? 'ready' : 'unpaired',
+        phase: this.state.phase === 'loading' && !immediate ? 'loading' : machines.length || this.offRecords.size ? 'ready' : 'unpaired',
         threads,
         others,
         machines: machines.map(m => ({
           id: m.id, label: m.record.label, host: new URL(m.session.origin).host, link: m.link, error: m.error,
-          canOperate: canOperate(m.session), threadCount: m.pinned().length,
+          canOperate: canOperate(m.session), threadCount: m.pinned().length, off: false,
+        })),
+        offMachines: [...this.offRecords.values()].map(r => ({
+          id: r.id, label: r.label, host: new URL(r.session.origin).host, link: 'connecting' as const, error: null,
+          canOperate: canOperate(r.session), threadCount: 0, off: true,
         })),
       }
       for (const listener of this.listeners) listener(this.state)
