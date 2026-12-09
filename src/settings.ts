@@ -17,6 +17,8 @@ export interface NewThreadSettings {
   sendDelay: number
   /** How much the glasses fit on screen. The font itself has a fixed size. */
   density: Density
+  /** What one swipe moves in a thread or a page: a couple of lines, or a whole screen. */
+  scrollBy: ScrollBy
   clock: ClockFormat
   /** Shown beside each thread title in the glasses list. */
   listFields: ListField[]
@@ -76,6 +78,13 @@ function normalizeAlerts(raw: unknown): AlertSettings {
 }
 
 export type Density = 'comfortable' | 'compact'
+
+export type ScrollBy = 'line' | 'page'
+
+export const SCROLL_BYS: Array<{ value: ScrollBy; label: string }> = [
+  { value: 'line', label: 'A few lines' },
+  { value: 'page', label: 'A whole screen' },
+]
 
 /** The glasses' built-in top-level pages, in the order they cycle. */
 export type BuiltinPage = 'pinned' | 'chats' | 'dashboard' | 'usage' | 'tasks'
@@ -180,6 +189,7 @@ export const DEFAULT_SETTINGS: NewThreadSettings = {
   voicePrompt: DEFAULT_VOICE_PROMPT,
   sendDelay: DEFAULT_SEND_DELAY,
   density: 'comfortable',
+  scrollBy: 'line',
   clock: '12h',
   listFields: DEFAULT_LIST_FIELDS,
   pages: PAGES.map(p => p.value),
@@ -208,6 +218,7 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     voicePrompt: upgradePrompt(text(o.voicePrompt, '').trim()),
     sendDelay: normalizeSendDelay(o.sendDelay),
     density: o.density === 'compact' ? 'compact' : 'comfortable',
+    scrollBy: o.scrollBy === 'page' ? 'page' : 'line',
     clock: CLOCKS.some(c => c.value === o.clock) ? (o.clock as ClockFormat) : DEFAULT_SETTINGS.clock,
     listFields: normalizeListFields(o.listFields),
     // Settings saved before the Scheduled tasks page existed (they have no `alerts` yet) get it switched on.

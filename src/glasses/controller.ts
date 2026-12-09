@@ -27,7 +27,7 @@ import {
 import { freshWarnings, overBudget, snapshotOf, summarize, threadAlerts, type Alert, type SnapMap } from './alerts'
 import { accountKey, approvalDecisions, askKey, dashboardLines, money, pageDots, pageWindow, taskKey, taskLines, todaySpend, usageAccounts, usageLines, type PageLine, type PageMachine } from './pages'
 import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgImage'
-import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
+import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, swipeStep, visible, type ScrollState } from './scroll'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
 type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer'
@@ -1521,20 +1521,23 @@ export class GlassesController {
 
     if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) {
       const up = text === T.SCROLL_TOP_EVENT
+      const by = this.fleet.state.settings.scrollBy
+      const pageStep = (up ? -1 : 1) * swipeStep(by, PAGE_ROWS)
       if (this.screen === 'list' && (this.page === 'usage' || this.page === 'tasks' || this.page === 'dashboard')) {
         this.armed = null
         // Move the highlight when there is something to choose, otherwise scroll.
         if (this.choices(this.pageLines()).length) this.pageCursor = Math.max(0, this.pageCursor + (up ? -1 : 1))
-        else this.pageTop = Math.max(0, this.pageTop + (up ? -1 : 1))
+        else this.pageTop = Math.max(0, this.pageTop + (by === 'page' ? pageStep : up ? -1 : 1))
         void this.renderList()
       } else if (this.screen === 'list' && this.page && isThreadPage(this.page)) {
-        this.pageTop = Math.max(0, this.pageTop + (up ? -1 : 1))
+        this.pageTop = Math.max(0, this.pageTop + (by === 'page' ? pageStep : up ? -1 : 1))
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
       else if (this.screen === 'thread') {
         const total = this.chat().length
-        this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS)
+        const step = swipeStep(by, THREAD_BODY_ROWS)
+        this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS, step) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS, step)
         // Scrolling should feel immediate, not wait for the batched redraw.
         void this.renderThread()
       }

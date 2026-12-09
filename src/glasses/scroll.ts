@@ -18,6 +18,9 @@ export interface ScrollState {
 
 export const STEP = 2
 
+/** How far one swipe moves: a couple of lines, or a whole screen less one line kept for context. */
+export const swipeStep = (by: 'line' | 'page', rows: number) => (by === 'page' ? Math.max(STEP, rows - 1) : STEP)
+
 export const initialScroll = (): ScrollState => ({ fromBottom: 0, following: true, unseen: 0, total: 0 })
 
 const maxOffset = (total: number, rows: number) => Math.max(0, total - rows)
@@ -32,17 +35,17 @@ export function contentChanged(state: ScrollState, total: number, rows: number):
   return { fromBottom, following: fromBottom === 0, unseen: fromBottom > 0 ? state.unseen + grew : 0, total }
 }
 
-export function scrollOlder(state: ScrollState, total: number, rows: number): ScrollState {
-  const fromBottom = Math.min(maxOffset(total, rows), state.fromBottom + STEP)
+export function scrollOlder(state: ScrollState, total: number, rows: number, step = STEP): ScrollState {
+  const fromBottom = Math.min(maxOffset(total, rows), state.fromBottom + step)
   if (fromBottom === state.fromBottom) return state
   return { ...state, fromBottom, following: false }
 }
 
-export function scrollNewer(state: ScrollState, total: number, rows: number): ScrollState {
+export function scrollNewer(state: ScrollState, total: number, rows: number, step = STEP): ScrollState {
   void total
   void rows
   if (state.following) return state
-  const next = state.fromBottom - STEP
+  const next = state.fromBottom - step
   // Close enough to the bottom: land on it and resume following.
   if (next <= STEP / 2) return { ...state, fromBottom: 0, following: true, unseen: 0 }
   return { ...state, fromBottom: next }

@@ -67,6 +67,11 @@ describe('settings', () => {
     expect(normalizeSettings({ density: 'compact' }).density).toBe('compact')
     expect(normalizeSettings({ density: 'huge' }).density).toBe('comfortable')
   })
+  it('scrolls by lines unless page turns are chosen', () => {
+    expect(normalizeSettings({}).scrollBy).toBe('line')
+    expect(normalizeSettings({ scrollBy: 'page' }).scrollBy).toBe('page')
+    expect(normalizeSettings({ scrollBy: 'huge' }).scrollBy).toBe('line')
+  })
   it('upgrades a saved copy of an old default prompt, but keeps custom prompts', () => {
     expect(normalizeSettings({ voicePrompt: OLD_VOICE_PROMPTS[0] }).voicePrompt).toBe(DEFAULT_SETTINGS.voicePrompt)
     expect(normalizeSettings({ voicePrompt: 'mine' }).voicePrompt).toBe('mine')

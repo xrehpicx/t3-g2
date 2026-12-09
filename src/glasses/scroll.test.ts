@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, STEP, visible } from './scroll'
+import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, STEP, swipeStep, visible } from './scroll'
 
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`)
 const ROWS = 5
@@ -76,5 +76,29 @@ describe('resuming', () => {
   it('does nothing when already following', () => {
     const s = contentChanged(initialScroll(), 20, ROWS)
     expect(scrollNewer(s, 20, ROWS)).toBe(s)
+  })
+})
+
+describe('page turns', () => {
+  const ROWS8 = 8
+  const at = contentChanged(initialScroll(), 40, ROWS8)
+  it('moves a whole screen less one line per swipe', () => {
+    const step = swipeStep('page', ROWS8)
+    expect(step).toBe(7)
+    const s = scrollOlder(at, 40, ROWS8, step)
+    expect(s.fromBottom).toBe(7)
+    // The top line of the old screen is now the bottom line.
+    expect(visible(lines(40), s, ROWS8).lines.at(-1)).toBe(visible(lines(40), at, ROWS8).lines[0])
+  })
+  it('keeps the small step for line scrolling', () => {
+    expect(swipeStep('line', ROWS8)).toBe(STEP)
+  })
+  it('turns back to the bottom and resumes following', () => {
+    const step = swipeStep('page', ROWS8)
+    let s = scrollOlder(scrollOlder(at, 40, ROWS8, step), 40, ROWS8, step)
+    s = scrollNewer(s, 40, ROWS8, step)
+    expect(s).toMatchObject({ fromBottom: 7, following: false })
+    s = scrollNewer(s, 40, ROWS8, step)
+    expect(s).toMatchObject({ fromBottom: 0, following: true })
   })
 })
