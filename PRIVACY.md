@@ -17,7 +17,7 @@ Only the T3 Code servers you pair it with, at the addresses you enter or approve
 
 ## Voice recordings
 
-A recording is uploaded as a WAV file only to the T3 server you are talking to, as an attachment on your thread, and only when you release to send. Empty, very short or silent recordings are discarded on the device and never uploaded. Transcription happens on your T3 machine, by the agent, using whatever speech-to-text that machine has. This app does not transcribe audio or send it anywhere else. In demo mode nothing is uploaded at all.
+A recording is sent only to the T3 server you are talking to, and only when you release to send. Empty, very short or silent recordings are discarded on the device and never uploaded. The T3 server turns it into text with its own local speech model, and the text is sent to your thread; if it cannot, the recording is attached to the thread as a WAV file and the agent transcribes it on that machine. This app does not transcribe audio itself or send it anywhere else. In demo mode nothing is uploaded at all.
 
 ## Stored on your phone
 

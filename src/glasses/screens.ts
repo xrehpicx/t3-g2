@@ -1,5 +1,5 @@
 import { charWidth, fitWidth, LINE_PX, SAFETY_PX, textWidth, wrapWidth } from './font'
-import type { ListField } from '../settings'
+import { FIT_NOTE_START, type ListField } from '../settings'
 import type { Glance } from '../t3/machine'
 import { isBusy } from '../t3/pinned'
 import type { PinnedThread, ThreadMessage, ThreadStatus } from '../t3/types'
@@ -269,9 +269,19 @@ export function plainText(markdown: string): string {
 
 const VOICE_PREFIX = 'Voice message from my Even G2 glasses'
 
-export function displayText(message: Pick<ThreadMessage, 'role' | 'text'>): string {
-  if (message.role === 'user' && message.text.startsWith(VOICE_PREFIX)) return '(voice message)'
-  return plainText(message.text).trim()
+/**
+ * What a message shows on the glasses. For your own messages, the note added after what you said is
+ * hidden: `note` is the one in use now, and notes that start like the default are hidden too.
+ */
+export function displayText(message: Pick<ThreadMessage, 'role' | 'text'>, note = ''): string {
+  if (message.role !== 'user') return plainText(message.text).trim()
+  if (message.text.startsWith(VOICE_PREFIX)) return '(voice message)'
+  let text = message.text
+  const at = note ? text.lastIndexOf(`\n\n${note}`) : -1
+  if (at >= 0) text = text.slice(0, at)
+  const old = text.indexOf(`\n\n${FIT_NOTE_START}`)
+  if (old >= 0) text = text.slice(0, old)
+  return plainText(text).trim()
 }
 
 /**
@@ -291,12 +301,13 @@ export function chatLines(
   limit = MAX_MESSAGES,
   senderName: (threadId: string) => string | undefined = () => undefined,
   gap = true,
+  note = '',
 ): string[] {
   const lines: string[] = []
   const recent = messages.filter(m => m.role === 'user' || m.role === 'assistant').slice(-limit)
   const youPrefix = '> '
   for (const message of recent) {
-    const text = displayText(message)
+    const text = displayText(message, note)
     if (!text) continue
     if (gap && lines.length) lines.push('')
     if (isFromAgent(message)) {

@@ -309,6 +309,9 @@ export class DemoMachine extends Machine {
     return { close: () => set.delete(onLive) }
   }
 
+  /** Demo mode has no server to transcribe on, so voice goes the WAV route (and is discarded). */
+  override async transcribe(): Promise<string | null> { return null }
+
   /** Voice in demo mode: the message shows up, then a reply streams in. Audio is discarded. */
   override async sendVoice(target: { id: string }) {
     const t = this.threads.get(target.id)

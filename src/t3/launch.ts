@@ -6,7 +6,7 @@ import { rpc } from './rpc'
 import type { Session } from './session'
 import type { ServerConfig } from './serverConfig'
 
-const uuid = () => crypto.randomUUID()
+import { uuid } from '../uuid'
 
 export const SCRATCH = 'scratch'
 

@@ -13,6 +13,10 @@ export interface NewThreadSettings {
   model: string
   runtimeMode: RuntimeMode
   voicePrompt: string
+  /** Added after everything said on the glasses. {lines} and {chars} become how much reply fits. Empty adds nothing. */
+  voiceNote: string
+  /** Turn speech into text on the T3 server and send the text. Off, or if the server can't: send the WAV. */
+  transcribeOnServer: boolean
   /** Seconds to wait before a voice message goes out, during which it can be cancelled. 0 sends at once. */
   sendDelay: number
   /** How much the glasses fit on screen. The font itself has a fixed size. */
@@ -172,12 +176,21 @@ export const RUNTIME_MODES: Array<{ value: RuntimeMode; label: string }> = [
 
 const DEFAULT_LIST_FIELDS: ListField[] = ['activity', 'machine']
 
+/** Starts the default note on reply length. Messages sent before the note was editable start it this way. */
+export const FIT_NOTE_START = 'I read your reply on small glasses'
+
+/** The default note added after everything said on the glasses. */
+export const DEFAULT_VOICE_NOTE = `${FIT_NOTE_START} that fit about {lines} lines of 50 characters ` +
+  '(roughly {chars} characters). Keep it that short if you can: answer first, plain text, no tables or code blocks.'
+
 export const DEFAULT_SETTINGS: NewThreadSettings = {
   projectId: 'scratch',
   instanceId: '',
   model: '',
   runtimeMode: 'full-access',
   voicePrompt: DEFAULT_VOICE_PROMPT,
+  voiceNote: DEFAULT_VOICE_NOTE,
+  transcribeOnServer: true,
   sendDelay: DEFAULT_SEND_DELAY,
   density: 'comfortable',
   clock: '12h',
@@ -206,6 +219,8 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     model: text(o.model, ''),
     runtimeMode: isRuntime(o.runtimeMode) ? o.runtimeMode : DEFAULT_SETTINGS.runtimeMode,
     voicePrompt: upgradePrompt(text(o.voicePrompt, '').trim()),
+    voiceNote: text(o.voiceNote, DEFAULT_VOICE_NOTE).trim(),
+    transcribeOnServer: typeof o.transcribeOnServer === 'boolean' ? o.transcribeOnServer : true,
     sendDelay: normalizeSendDelay(o.sendDelay),
     density: o.density === 'compact' ? 'compact' : 'comfortable',
     clock: CLOCKS.some(c => c.value === o.clock) ? (o.clock as ClockFormat) : DEFAULT_SETTINGS.clock,
@@ -261,9 +276,24 @@ export const REPLY_FIT: Record<Density, { lines: number; chars: number }> = {
   compact: { lines: 8, chars: 400 },
 }
 
-/** The text sent with a voice message: the user's instructions plus how much reply the screen can show. */
-export function voiceText(settings: Pick<NewThreadSettings, 'voicePrompt' | 'density'>): string {
+/** The note with how much reply fits at this density filled in ('' when the note is turned off). */
+export function fitNote(settings: Pick<NewThreadSettings, 'voiceNote' | 'density'>): string {
   const fit = REPLY_FIT[settings.density]
-  return `${settings.voicePrompt}\n\nI read your reply on small glasses that fit about ${fit.lines} lines of 50 characters ` +
-    `(roughly ${fit.chars} characters). Keep it that short if you can: answer first, plain text, no tables or code blocks.`
+  return settings.voiceNote.replaceAll('{lines}', String(fit.lines)).replaceAll('{chars}', String(fit.chars)).trim()
+}
+
+const withNote = (text: string, settings: Pick<NewThreadSettings, 'voiceNote' | 'density'>) => {
+  const note = fitNote(settings)
+  return note ? `${text}\n\n${note}` : text
+}
+
+/** The text sent with a voice recording (WAV, the fall-back): the transcription instructions, then the note. */
+export function voiceText(settings: Pick<NewThreadSettings, 'voicePrompt' | 'voiceNote' | 'density'>): string {
+  // Without instructions the agent gets a bare WAV, so an empty prompt means the default (as it does after a reload).
+  return withNote(settings.voicePrompt.trim() || DEFAULT_VOICE_PROMPT, settings)
+}
+
+/** A message spoken on the glasses and transcribed on the server: the words, then the note. */
+export function spokenText(words: string, settings: Pick<NewThreadSettings, 'voiceNote' | 'density'>): string {
+  return withNote(words, settings)
 }

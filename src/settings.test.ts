@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { OLD_VOICE_PROMPTS } from './config'
-import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, voiceText } from './settings'
+import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, spokenText, voiceText } from './settings'
 import type { Store } from './t3/session'
 
 const memory = (): Store => {
@@ -8,12 +8,45 @@ const memory = (): Store => {
   return { get: async k => data.get(k) ?? null, set: async (k, v) => void data.set(k, v), remove: async k => void data.delete(k) }
 }
 
+const note = DEFAULT_SETTINGS.voiceNote
+
 describe('voiceText', () => {
   it('adds how much reply fits, more when compact', () => {
-    const a = voiceText({ voicePrompt: 'Hi.', density: 'comfortable' })
-    const b = voiceText({ voicePrompt: 'Hi.', density: 'compact' })
+    const a = voiceText({ voicePrompt: 'Hi.', voiceNote: note, density: 'comfortable' })
+    const b = voiceText({ voicePrompt: 'Hi.', voiceNote: note, density: 'compact' })
     expect(a).toMatch(/^Hi\.\n\n.*6 lines of 50 characters \(roughly 300/)
     expect(b).toMatch(/8 lines of 50 characters \(roughly 400/)
+  })
+
+  it('uses the default instructions when they are empty', () => {
+    expect(voiceText({ voicePrompt: ' ', voiceNote: '', density: 'compact' })).toBe(DEFAULT_SETTINGS.voicePrompt)
+  })
+})
+
+describe('spokenText', () => {
+  it('sends the words first, then how much reply fits', () => {
+    expect(spokenText('Ship it.', { voiceNote: note, density: 'compact' })).toMatch(/^Ship it\.\n\nI read your reply on small glasses that fit about 8 lines/)
+  })
+
+  it('uses your own note, with {lines} and {chars} filled in, or none', () => {
+    expect(spokenText('Go.', { voiceNote: 'Max {lines} lines / {chars} chars.', density: 'comfortable' })).toBe('Go.\n\nMax 6 lines / 300 chars.')
+    expect(spokenText('Go.', { voiceNote: '', density: 'compact' })).toBe('Go.')
+  })
+})
+
+describe('voiceNote', () => {
+  it('defaults to the reply-length note, and can be emptied', () => {
+    expect(normalizeSettings({}).voiceNote).toBe(DEFAULT_SETTINGS.voiceNote)
+    expect(normalizeSettings({ voiceNote: '  ' }).voiceNote).toBe('')
+    expect(normalizeSettings({ voiceNote: 'Be brief.' }).voiceNote).toBe('Be brief.')
+  })
+})
+
+describe('transcribeOnServer', () => {
+  it('is on unless turned off', () => {
+    expect(normalizeSettings({}).transcribeOnServer).toBe(true)
+    expect(normalizeSettings({ transcribeOnServer: false }).transcribeOnServer).toBe(false)
+    expect(normalizeSettings({ transcribeOnServer: 'no' }).transcribeOnServer).toBe(true)
   })
 })
 

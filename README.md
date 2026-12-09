@@ -2,7 +2,7 @@
 
 Your pinned [T3 Code](https://github.com/pingdotgg/t3code) threads on Even Realities G2 glasses: what each agent is doing right now, its replies as they stream in, and push-to-talk voice messages that steer it. Start new threads by voice too.
 
-It runs as an Even Hub app on your phone and talks straight to your own T3 server, paired the same way as T3's mobile app. No bridge, no cloud service, no transcription service: the agent transcribes your audio on your machine.
+It runs as an Even Hub app on your phone and talks straight to your own T3 server, paired the same way as T3's mobile app. No bridge, no cloud service, no transcription service: your T3 server turns your speech into text with its own local speech model, and the text goes to the agent as your message.
 
 | Pinned threads | A thread, live | Answering a question |
 |---|---|---|
@@ -69,7 +69,7 @@ The app's page in the Even Realities app holds everything the glasses don't, in 
    Leave out `orchestration:operate` for a watch-only pairing (no sending, answering, task control). `diagnostics:read` adds spend and tokens to the Usage page; `providers:manage` lets you spend reset credits from the glasses. Both are optional.
 3. Open T3 Code G2 in the Even Realities app, enter the address and code. Pair more machines the same way; their pinned threads are merged.
 
-Voice messages are transcribed by the agent on the machine running the thread, so that machine needs speech-to-text, for example [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) with a model in `~/.cache/whisper-models`. The instructions sent with each voice message can be edited on the phone; a note on how many lines of reply fit the screen (fewer when comfortable, more when compact) is added automatically.
+Voice messages are transcribed by the T3 server itself, with the speech model you install in T3 under **Settings → Voice** (the same one T3's dictation button uses, for example Parakeet). The words are sent as your message, so the agent does no transcription and no Even AI is involved. While the send countdown runs, the bottom line shows what was heard, so you can cancel a bad transcript. If the server has no speech model (or **Transcribe on my T3 machine** is off on the phone), the WAV is attached instead and the agent transcribes it, for example with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a model in `~/.cache/whisper-models`; the instructions sent with a recording can be edited on the phone. A note on how many lines of reply fit the screen (fewer when comfortable, more when compact) is added to every voice message; edit it, or empty it, under **Voice → Added to voice messages** on the phone (`{lines}` and `{chars}` are filled in). The glasses hide it in the chat.
 
 ## Develop
 

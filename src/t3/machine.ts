@@ -14,6 +14,7 @@ import { respondToRequest, sendTextMessage, sendVoiceMessage, type RequestRespon
 import type { Session } from './session'
 import { applyShellItem, emptyShell, type ShellItem, type ShellState } from './shellStore'
 import { openStream, type StreamHandle } from './stream'
+import { transcribe, TranscribeError } from './transcribe'
 import type { PinnedThread, ThreadStatus } from './types'
 import { fetchShell } from './http'
 import { fromSnapshot as shellFromSnapshot } from './shellStore'
@@ -297,6 +298,24 @@ export class Machine {
 
   sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string) {
     return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt))
+  }
+
+  /** Set once the server shows it cannot transcribe, so later messages skip straight to the WAV. */
+  private noTranscription = false
+
+  /**
+   * Speech to text on this machine's T3 server. Returns the words heard (may be empty), or null when
+   * the server cannot transcribe: the caller then sends the WAV for the agent to transcribe.
+   */
+  async transcribe(pcm16: Uint8Array): Promise<string | null> {
+    if (this.noTranscription) return null
+    try {
+      return await this.guard(() => transcribe(this.net, this.session, pcm16))
+    } catch (error) {
+      if (error instanceof AuthError) throw error
+      if (error instanceof TranscribeError && error.reason === 'unsupported') this.noTranscription = true
+      return null
+    }
   }
 
   respond(threadId: string, requestId: string, response: RequestResponse) {

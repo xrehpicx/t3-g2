@@ -5,7 +5,7 @@ import { rpc } from './rpc'
 import type { Session } from './session'
 import type { ThreadStatus } from './types'
 
-const uuid = () => crypto.randomUUID()
+import { uuid } from '../uuid'
 
 interface Target { id: string; status: ThreadStatus }
 

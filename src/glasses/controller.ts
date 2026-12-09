@@ -9,7 +9,7 @@ import { Recorder } from '../audio/recorder'
 import { AUDIO_PROBLEM_TEXT, audioProblem, durationMs, peak, pcm16ToWav } from '../audio/wav'
 import type { Fleet, FleetState } from '../fleet'
 import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '../t3/activity'
-import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type Page, type PageUpdates, type ThreadPage } from '../settings'
+import { fitNote, isThreadPage, pagePrompt, PAGES, spokenText, threadPageId, voiceText, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { VOICE_ANSWER } from '../t3/send'
@@ -31,6 +31,8 @@ import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, 
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
 type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer'
+/** A voice message: the words the T3 server heard, or the WAV for the agent to transcribe. */
+type Voice = { text: string } | { wav: Uint8Array }
 
 const SEEN_KEY = 't3g2.seen'
 const NOTICE_MS = 4_500
@@ -130,6 +132,10 @@ export class GlassesController {
   private scroll: ScrollState = initialScroll()
   private recorder: Recorder
   private sending = false
+  /** What the server heard in the voice message being sent, shown during the countdown. */
+  private heard: string | null = null
+  /** The countdown is over but the server is still turning the speech into text. */
+  private awaitingWords = false
   /** The 3-second grace period before a voice message goes out; a double tap cancels it. */
   private hold: SendHold | null = null
   private notice = ''
@@ -185,7 +191,8 @@ export class GlassesController {
     cursor: number
     top: number
     chosen: Record<string, string[]>
-    voiced: Record<string, Uint8Array>
+    /** Spoken answers: the words if the server transcribed them, else the WAV for the agent. */
+    voiced: Record<string, Uint8Array | string>
   } | null = null
 
   constructor(
@@ -927,8 +934,10 @@ export class GlassesController {
       return { text: `● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
     }
     if (this.recorder.busy) return { text: '● opening mic…', brightness: BRIGHT }
+    if (this.hold && this.awaitingWords) return { text: `${spinner(this.tick)} transcribing… · tap+hold: cancel`, brightness: BRIGHT }
+    if (this.hold && this.heard) return { text: clipWidth(`● ${this.hold.left} · “${this.heard}”`, FULL_W), brightness: BRIGHT }
     if (this.hold) return { text: `● sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
-    if (this.sending) return { text: `${spinner(this.tick)} sending voice message…`, brightness: BRIGHT }
+    if (this.sending) return { text: `${spinner(this.tick)} sending ${this.heard ? 'message' : 'voice message'}…`, brightness: BRIGHT }
     if (this.notice) return { text: this.notice, brightness: BRIGHT }
     const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}tap for latest   ` : ''
     const request = this.live.requests[0]
@@ -950,7 +959,7 @@ export class GlassesController {
   /** Chat lines, naming the sending thread for agent-to-agent messages. */
   private chat() {
     const machine = this.current && this.machineOf(this.current)
-    return chatLines(this.live.messages, undefined, undefined, id => machine?.shell.threads.get(id)?.title, this.fleet.state.settings.density !== 'compact')
+    return chatLines(this.live.messages, undefined, undefined, id => machine?.shell.threads.get(id)?.title, this.fleet.state.settings.density !== 'compact', fitNote(this.fleet.state.settings))
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
@@ -1082,9 +1091,11 @@ export class GlassesController {
     }
     const answers: Record<string, string | string[]> = {}
     for (const q of a.request.questions) {
-      answers[q.id] = a.voiced[q.id] ? VOICE_ANSWER : q.multiSelect ? (a.chosen[q.id] ?? []) : (a.chosen[q.id]?.[0] ?? '')
+      const voiced = a.voiced[q.id]
+      answers[q.id] = typeof voiced === 'string' ? voiced : voiced ? VOICE_ANSWER : q.multiSelect ? (a.chosen[q.id] ?? []) : (a.chosen[q.id]?.[0] ?? '')
     }
-    return this.submitAnswer({ answers, voiceByQuestionId: a.voiced })
+    const wavs = Object.entries(a.voiced).filter((e): e is [string, Uint8Array] => typeof e[1] !== 'string')
+    return this.submitAnswer({ answers, ...(wavs.length ? { voiceByQuestionId: Object.fromEntries(wavs) } : {}) })
   }
 
   private async submitAnswer(response: Parameters<Machine['respond']>[2]) {
@@ -1267,10 +1278,7 @@ export class GlassesController {
     if (this.recorder.busy && !this.recorder.paused) return
     const resuming = this.recorder.paused
     // Open the request socket now so sending on release doesn't wait for a handshake.
-    const pageMeta = onPage ? this.threadPage(this.page!) : undefined
-    const target = this.screen === 'compose' ? this.fleet.defaultMachine
-      : pageMeta ? this.fleet.machine(pageMeta.machineId) : this.current && this.machineOf(this.current)
-    target?.warm()
+    this.voiceMachine()?.warm()
     this.clearNotice()
     if (!resuming) this.levels = Array.from({ length: LEVEL_SLOTS }, () => levelGlyph(0))
     const pending = this.refresh()
@@ -1279,6 +1287,30 @@ export class GlassesController {
     if (!ok) return this.showNotice('Mic unavailable. Check the Even app permissions.')
     if (this.recorder.releasedWhileOpening) return this.stopAndSend()
     await this.refresh()
+  }
+
+  /** The machine a voice message on this screen goes to. */
+  private voiceMachine(): Machine | undefined {
+    const page = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
+    if (this.screen === 'compose') return this.fleet.defaultMachine
+    if (page) return this.fleet.machine(page.machineId)
+    return this.current ? this.machineOf(this.current) : undefined
+  }
+
+  /**
+   * Waits for the server's transcript with the send still cancellable (tap, then hold). Returns false
+   * if it was cancelled.
+   */
+  private async waitForWords(words: Promise<unknown>): Promise<boolean> {
+    const hold = startSendHold(() => void this.refresh(), 3600)
+    this.hold = hold
+    this.awaitingWords = true
+    void this.refresh()
+    const result = await Promise.race([hold.done, words.then(() => 'ready' as const)])
+    hold.cancel()
+    this.hold = null
+    this.awaitingWords = false
+    return result !== 'cancelled'
   }
 
   private async stopAndSend() {
@@ -1291,11 +1323,30 @@ export class GlassesController {
     const ms = durationMs(recording.pcm)
 
     const wav = pcm16ToWav(recording.pcm)
+    // Speech to text on the user's own T3 server starts now, during the countdown. null means it
+    // cannot (old server, no model, an error): then the WAV goes to the agent as before.
+    const machine = this.voiceMachine()
+    let said: string | null | undefined
+    this.heard = null
+    const words = (this.fleet.state.settings.transcribeOnServer && machine ? machine.transcribe(recording.pcm) : Promise.resolve(null))
+      .catch(() => null)
+      .then(text => {
+        said = text
+        if (this.hold || this.sending) { this.heard = text || null; void this.refresh() }
+        return text
+      })
+    const nothingHeard = () => this.showNotice('Heard no words. Nothing was sent.', 3000)
+
     // A spoken answer to the current question.
     if (this.screen === 'answer' && this.answer?.request.kind === 'question') {
-      const q = this.answer.request.questions[this.answer.q]
-      this.answer.voiced[q.id] = wav
-      delete this.answer.chosen[q.id]
+      const a = this.answer
+      const q = this.answer.request.questions[a.q]
+      if (said === undefined && !(await this.waitForWords(words))) return this.showNotice('Cancelled.', 2000)
+      const text = await words
+      if (this.answer !== a) return
+      if (text === '') return nothingHeard()
+      a.voiced[q.id] = text ?? wav
+      delete a.chosen[q.id]
       return this.nextQuestion()
     }
     // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; the
@@ -1304,54 +1355,70 @@ export class GlassesController {
     if (delay > 0) {
       const hold = startSendHold(() => void this.refresh(), delay)
       this.hold = hold
+      this.heard = said || null
       void this.refresh() // the first tick fired before `this.hold` was set
       const result = await hold.done
       this.hold = null
-      if (result === 'cancelled') return this.showNotice('Cancelled. Nothing was sent.', 3000)
+      if (result === 'cancelled') { this.heard = null; return this.showNotice('Cancelled. Nothing was sent.', 3000) }
     }
+    if (said === undefined && !(await this.waitForWords(words))) { this.heard = null; return this.showNotice('Cancelled. Nothing was sent.', 3000) }
+    const text = await words
+    if (text === '') { this.heard = null; return nothingHeard() }
+    this.heard = text
 
     this.sending = true
     await this.refresh()
     try {
       const page = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
-      if (this.screen === 'compose') await this.sendNewThread(wav)
-      else if (page) await this.sendToPage(page, wav)
-      else await this.sendReply(wav)
+      const voice = text === null ? { wav } : { text }
+      if (this.screen === 'compose') await this.sendNewThread(voice)
+      else if (page) await this.sendToPage(page, voice)
+      else await this.sendReply(voice)
       this.sending = false
-      if (this.screen === 'thread') await this.showNotice(`● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
+      this.heard = null
+      if (this.screen === 'thread') {
+        await this.showNotice(text === null ? `● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply` : clipWidth(`● sent: ${text}`, FULL_W))
+      }
     } catch (error) {
       this.sending = false
+      this.heard = null
       await this.showNotice(error, 8000)
     }
   }
 
-  private async sendReply(wav: Uint8Array) {
+  private async sendReply(voice: Voice) {
     const thread = this.current
     const machine = thread && this.machineOf(thread)
     if (!thread || !machine) throw new Error('This thread is no longer available.')
-    await machine.sendVoice(thread, wav, voiceText(this.fleet.state.settings))
+    const settings = this.fleet.state.settings
+    if ('text' in voice) await machine.sendText(thread, spokenText(voice.text, settings))
+    else await machine.sendVoice(thread, voice.wav, voiceText(settings))
     this.scroll = jumpToBottom(this.scroll)
   }
 
   /** A voice message to the thread behind a page: what to change on it. */
-  private async sendToPage(page: ThreadPage, wav: Uint8Array) {
+  private async sendToPage(page: ThreadPage, voice: Voice) {
     const machine = this.fleet.machine(page.machineId)
     const thread = machine?.thread(page.threadId)
     if (!machine || !thread) throw new Error('This page\'s thread is no longer available.')
-    await machine.sendVoice(thread, wav, `${voiceText(this.fleet.state.settings)}\n\nThis is about the page you keep for my glasses: reply with the whole updated page.`)
+    const about = 'This is about the page you keep for my glasses: reply with the whole updated page.'
+    const settings = this.fleet.state.settings
+    if ('text' in voice) await machine.sendText(thread, `${spokenText(voice.text, settings)}\n\n${about}`)
+    else await machine.sendVoice(thread, voice.wav, `${voiceText(settings)}\n\n${about}`)
     await this.showNotice('● sent, the page will update', 3000)
   }
 
-  private async sendNewThread(wav: Uint8Array) {
+  private async sendNewThread(voice: Voice) {
     const machine = this.fleet.defaultMachine
     if (!machine) throw new Error('No T3 machine paired.')
     const settings = this.fleet.state.settings
     const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     const forPage = this.composeKind === 'page'
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
+    const said = 'text' in voice ? spokenText(voice.text, settings) : voiceText(settings)
     const threadId = await machine.launch({
-      settings, title, text: forPage ? `${pagePrompt(this.composeUpdates)}\n\n${voiceText(settings)}` : voiceText(settings),
-      attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
+      settings, title, text: forPage ? `${pagePrompt(this.composeUpdates)}\n\n${said}` : said,
+      ...('wav' in voice ? { attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: voice.wav } } : {}),
     })
     if (forPage) {
       const id = threadPageId(machine.id, threadId)
@@ -1451,7 +1518,7 @@ export class GlassesController {
     // While a send is counting down, a swipe sends now. Everything else waits; cancelling is in the menu,
     // so a double tap meant for a notification cannot cancel it by accident.
     if (this.hold) {
-      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) this.hold.sendNow()
+      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) { if (!this.awaitingWords) this.hold.sendNow() }
       else if (any(T.FOREGROUND_EXIT_EVENT)) this.hold.pause() // the menu or a notification is up
       else if (any(T.FOREGROUND_ENTER_EVENT)) this.hold.resume()
       return
