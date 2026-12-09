@@ -11,7 +11,9 @@
     "simulate": "evenhub-simulator http://localhost:5173",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "pack:personal": "tsc --noEmit && vite build --mode personal && node scripts/pack.mjs --personal"
+    "pack:personal": "tsc --noEmit && vite build --mode personal && node scripts/pack.mjs --personal",
+    "bridge:build": "vite build --ssr src/bridge/server.ts --outDir build/bridge --emptyOutDir",
+    "bridge": "node build/bridge/server.js"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "^0.0.16",

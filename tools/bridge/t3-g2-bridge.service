@@ -1,0 +1,18 @@
+# systemd user service for the Dashboard widget bridge.
+# Install (from the repo root, after `npm run bridge:build`):
+#   mkdir -p ~/.local/share/t3-g2-bridge && cp build/bridge/server.js ~/.local/share/t3-g2-bridge/
+#   cp tools/bridge/t3-g2-bridge.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now t3-g2-bridge
+#   loginctl enable-linger "$USER"   # keeps it running when you are logged out
+[Unit]
+Description=T3 G2 widget bridge
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/t3-g2-bridge.env
+ExecStart=/usr/bin/env node %h/.local/share/t3-g2-bridge/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

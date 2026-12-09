@@ -10,6 +10,7 @@ import { Machine, type LinkState, type MachineRecord } from './t3/machine'
 import { parsePairing } from './t3/pairing'
 import { sessionExpired, type Store } from './t3/session'
 import type { PinnedThread } from './t3/types'
+import { WIDGET_KEY_STORAGE } from './bridge/widget'
 
 export interface MachineView {
   id: string
@@ -200,6 +201,15 @@ export class Fleet {
     await this.remove(id)
     this.state = { ...this.state, notice: `${label} rejected this device. Pair it again.` }
     this.recompute(true)
+  }
+
+  /** The key the G2 Dashboard widget sends to the bridge. Kept as its own storage entry, which the widget reads. */
+  widgetKey(): Promise<string> {
+    return this.store.get(WIDGET_KEY_STORAGE).then(v => v ?? '')
+  }
+
+  async setWidgetKey(key: string) {
+    await this.store.set(WIDGET_KEY_STORAGE, key.trim())
   }
 
   async setDefaultMachine(id: string) {
